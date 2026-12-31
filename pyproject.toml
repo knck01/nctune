@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nctune"
 version = "0.1.0"
-description = "Player TUI de YouTube Music e SoundCloud"
+description = "YouTube Music and SoundCloud TUI player"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

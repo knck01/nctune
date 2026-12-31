@@ -1,4 +1,4 @@
-"""nctune: player TUI de YouTube Music e SoundCloud (mpv + curses)."""
+"""nctune: YouTube Music and SoundCloud TUI player (mpv + curses)."""
 import asyncio, curses, json, locale, os, random, shutil, sys, tempfile, tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nctune" / "config.toml"
 AUTH = CONFIG.parent / "browser.json"
 SOURCES = ["youtube", "soundcloud"]
-DEFAULT_CONFIG = '''source = "youtube"   # youtube | soundcloud
+DEFAULT_CONFIG = """source = "youtube"   # youtube | soundcloud
 volume = 70
 search_limit = 25
 accent = "red"       # black red green yellow blue magenta cyan white
@@ -33,7 +33,7 @@ view = "tab"
 source = "S"
 liked = "L"
 playlists = "P"
-'''
+"""
 
 
 @dataclass
@@ -94,17 +94,17 @@ def playlist_tracks(playlist_id):
 def login():
     import readline
     import ytmusicapi
-    os.umask(0o077)  # o arquivo contém os cookies da conta
+    os.umask(0o077)  # file contains account cookies
     AUTH.parent.mkdir(parents=True, exist_ok=True)
-    print("Cole os cabeçalhos da requisição, aperte Enter e depois Ctrl+D.")
+    print("Paste the request headers, press Enter, then press Ctrl+D.")
     ytmusicapi.setup(filepath=str(AUTH))
     AUTH.chmod(0o600)
     try:
         client().get_library_playlists(limit=1)
     except Exception as e:
         AUTH.unlink()
-        raise SystemExit(f"Login falhou, copie os cabeçalhos de novo: {e}")
-    print(f"Login salvo em {AUTH}")
+        raise SystemExit(f"Login failed, copy the headers again: {e}")
+    print(f"Login saved to {AUTH}")
 
 
 def search_soundcloud(query, limit):
@@ -125,10 +125,10 @@ class Mpv:
 
     async def start(self):
         if not shutil.which("mpv"):
-            raise SystemExit("mpv não encontrado no PATH")
+            raise SystemExit("mpv not found in PATH")
         self.dir = tempfile.mkdtemp(prefix="nctune-")
         sock = os.path.join(self.dir, "mpv.sock")
-        # garante que o mpv ache o yt-dlp instalado junto (pipx/venv)
+        # ensure mpv finds a co-installed yt-dlp (pipx/venv)
         env = os.environ | {"PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
         self.proc = await asyncio.create_subprocess_exec(
             "mpv", "--idle=yes", "--no-video", "--no-terminal", "--ytdl-format=bestaudio/best",
@@ -140,7 +140,7 @@ class Mpv:
             except OSError:
                 await asyncio.sleep(0.05)
         else:
-            raise SystemExit("não foi possível conectar ao mpv (confira mpv_args)")
+            raise SystemExit("could not connect to mpv (check mpv_args)")
         for i, prop in enumerate(("time-pos", "duration", "pause", "volume"), 1):
             self.cmd("observe_property", i, prop)
 
@@ -165,17 +165,17 @@ class App:
         self.mpv = Mpv(cfg["mpv_args"])
         self.source = cfg["source"] if cfg["source"] in SOURCES else "youtube"
         self.results, self.queue = [], []
-        self.view, self.sel = "busca", 0
+        self.view, self.sel = "search", 0
         self.current, self.idx = None, -1
         self.pos, self.duration, self.paused = 0, 0, False
         self.volume = cfg["volume"]
         self.shuffle, self.repeat = False, "off"
-        self.typing = None  # texto da busca enquanto digita
-        self.status = "Aperte / para buscar"
+        self.typing = None  # search query while typing
+        self.status = "Press / to search"
         self.running, self.mpris, self.task = True, None, None
 
     def items(self):
-        return self.results if self.view == "busca" else self.queue
+        return self.results if self.view == "search" else self.queue
 
     def notify(self):
         if self.mpris:
@@ -252,9 +252,9 @@ class App:
                 if msg.get("reason") == "eof":
                     self.next(auto=True)
                 elif msg.get("reason") == "error":
-                    self.status = "Erro ao tocar (atualize o yt-dlp e confira se o deno está instalado)"
+                    self.status = "Playback error (update yt-dlp and check that deno is installed)"
                     self.stop()
-        self.status = "O mpv foi encerrado"
+        self.status = "mpv exited"
 
     def load(self, fn, *args):
         if self.task:
@@ -262,14 +262,14 @@ class App:
         self.task = asyncio.create_task(self.fetch(fn, *args))
 
     async def fetch(self, fn, *args):
-        self.status = "Carregando…"
+        self.status = "Loading…"
         try:
             found = await asyncio.to_thread(fn, *args)
         except Exception as e:
-            self.status = f"Falha ao carregar: {e}"
+            self.status = f"Failed to load: {e}"
             return
-        self.results, self.view, self.sel = found, "busca", 0
-        self.status = f"{len(found)} resultado(s)"
+        self.results, self.view, self.sel = found, "search", 0
+        self.status = f"{len(found)} result(s)"
 
     def handle(self, key):
         if self.typing is not None:
@@ -286,7 +286,7 @@ class App:
             elif len(key) == 1:
                 self.typing += key
             return
-        # setas sempre funcionam, além das teclas configuradas
+        # arrow keys always work, in addition to configured keys
         action = {"up": "up", "down": "down", "left": "seek_back", "right": "seek_fwd"}.get(key) or self.keys.get(key)
         items = self.items()
         if action == "quit":
@@ -299,17 +299,17 @@ class App:
             if AUTH.exists():
                 self.load(liked_songs if action == "liked" else library_playlists)
             else:
-                self.status = "Faça login antes: nctune login"
+                self.status = "Log in first: nctune login"
         elif action == "play" and items and items[self.sel].url.startswith("playlist:"):
             self.load(playlist_tracks, items[self.sel].url.removeprefix("playlist:"))
         elif action == "play" and items:
-            if self.view == "busca":
+            if self.view == "search":
                 self.queue = list(items)
             self.play(self.sel)
-        elif action == "add" and self.view == "busca" and items and not items[self.sel].url.startswith("playlist:"):
+        elif action == "add" and self.view == "search" and items and not items[self.sel].url.startswith("playlist:"):
             self.queue.append(items[self.sel])
-            self.status = f"Adicionada: {items[self.sel].title}"
-        elif action == "remove" and self.view == "fila" and items:
+            self.status = f"Added: {items[self.sel].title}"
+        elif action == "remove" and self.view == "queue" and items:
             del self.queue[self.sel]
             if self.sel <= self.idx:
                 self.idx -= 1
@@ -328,10 +328,10 @@ class App:
         elif action == "repeat":
             self.repeat = {"off": "all", "all": "one", "one": "off"}[self.repeat]
         elif action == "view":
-            self.view, self.sel = ("fila" if self.view == "busca" else "busca"), 0
+            self.view, self.sel = ("queue" if self.view == "search" else "search"), 0
         elif action == "source":
             self.source = SOURCES[(SOURCES.index(self.source) + 1) % len(SOURCES)]
-            self.status = f"Fonte: {self.source}"
+            self.status = f"Source: {self.source}"
         self.sel = max(0, min(self.sel, len(self.items()) - 1))
 
     def line(self, y, text, attr=0):
@@ -346,7 +346,7 @@ class App:
         self.screen.erase()
         h, w = self.screen.getmaxyx()
         accent = curses.color_pair(1) | curses.A_BOLD
-        self.line(0, f" nctune  [{self.view.upper()}]  fonte: {self.source}", accent)
+        self.line(0, f" nctune  [{self.view.upper()}]  source: {self.source}", accent)
         rows = max(1, h - 5)
         top = max(0, self.sel - rows + 1)
         for row, t in enumerate(self.items()[top:top + rows]):
@@ -357,12 +357,12 @@ class App:
                       curses.A_REVERSE if i == self.sel else 0)
         t = self.current
         self.line(h - 4, "─" * w, accent)
-        self.line(h - 3, f"{'⏸' if self.paused else '▶'} {t.title} — {t.artist}" if t else "Nada tocando", accent)
+        self.line(h - 3, f"{'⏸' if self.paused else '▶'} {t.title} — {t.artist}" if t else "Nothing playing", accent)
         size = max(10, w - 18)
         done = int(size * min(1, self.pos / self.duration)) if self.duration else 0
         self.line(h - 2, f"{clock(self.pos)} {'━' * done}{'·' * (size - done)} {clock(self.duration)}")
-        bottom = (f"Buscar: {self.typing}_" if self.typing is not None else
-                  f"vol {self.volume}% | aleatório {'on' if self.shuffle else 'off'} | repetir {self.repeat} | {self.status}")
+        bottom = (f"Search: {self.typing}_" if self.typing is not None else
+                  f"vol {self.volume}% | shuffle {'on' if self.shuffle else 'off'} | repeat {self.repeat} | {self.status}")
         self.line(h - 1, bottom)
         self.screen.refresh()
 
@@ -397,7 +397,7 @@ class App:
                     from mpris import start_mpris
                     self.mpris = await start_mpris(self)
                 except Exception as e:
-                    self.status = f"MPRIS indisponível: {e}"
+                    self.status = f"MPRIS unavailable: {e}"
             while self.running:
                 self.read_keys()
                 self.draw()
@@ -419,7 +419,7 @@ def main():
         return login()
     if sys.argv[1:] == ["logout"]:
         AUTH.unlink(missing_ok=True)
-        return print("Login removido")
+        return print("Logged out")
     cfg = load_config()
     try:
         curses.wrapper(lambda screen: asyncio.run(App(screen, cfg).run()))

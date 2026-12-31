@@ -1,4 +1,4 @@
-"""Interface MPRIS2 (Linux/BSD com D-Bus)."""
+"""MPRIS2 interface (Linux/BSD via D-Bus)."""
 from dbus_fast import PropertyAccess, Variant
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, dbus_property, method, signal

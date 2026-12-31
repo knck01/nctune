@@ -1,5 +1,5 @@
 {
-  description = "nctune - player TUI de YouTube Music";
+  description = "nctune - YouTube Music TUI player";
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = { self, nixpkgs }:

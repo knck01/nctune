@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nctune"
+version = "0.1.0"
+description = "Player TUI de YouTube Music e SoundCloud"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "ytmusicapi",
+  "yt-dlp[default]",
+  "dbus-fast; sys_platform != 'darwin'",
+]
+
+[project.scripts]
+nctune = "nctune:main"
+
+[tool.setuptools]
+py-modules = ["nctune", "mpris"]

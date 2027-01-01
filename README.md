@@ -23,7 +23,7 @@ nix run github:knck01/nctune
 Install to your profile:
 
 ```sh
-nix profile install github:knck01/nctune
+nix profile add github:knck01/nctune
 ```
 
 Or declaratively, in your `flake.nix`:

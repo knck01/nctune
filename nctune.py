@@ -1,12 +1,12 @@
-"""nctune: YouTube Music and SoundCloud TUI player (mpv + curses)."""
-import asyncio, curses, json, locale, os, random, shutil, sys, tempfile, tomllib
+"""nctune: TUI player for YouTube Music and SoundCloud (mpv + curses)."""
+import asyncio, curses, json, locale, os, random, shutil, sys, tempfile, time, tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nctune" / "config.toml"
 AUTH = CONFIG.parent / "browser.json"
 SOURCES = ["youtube", "soundcloud"]
-DEFAULT_CONFIG = """source = "youtube"   # youtube | soundcloud
+DEFAULT_CONFIG = '''source = "youtube"   # youtube | soundcloud
 volume = 70
 search_limit = 25
 accent = "red"       # black red green yellow blue magenta cyan white
@@ -33,7 +33,7 @@ view = "tab"
 source = "S"
 liked = "L"
 playlists = "P"
-"""
+'''
 
 
 @dataclass
@@ -94,9 +94,9 @@ def playlist_tracks(playlist_id):
 def login():
     import readline
     import ytmusicapi
-    os.umask(0o077)  # file contains account cookies
+    os.umask(0o077)  # the file holds the account cookies
     AUTH.parent.mkdir(parents=True, exist_ok=True)
-    print("Paste the request headers, press Enter, then press Ctrl+D.")
+    print("Paste the request headers, press Enter and then Ctrl+D.")
     ytmusicapi.setup(filepath=str(AUTH))
     AUTH.chmod(0o600)
     try:
@@ -119,6 +119,20 @@ def search_soundcloud(query, limit):
 SEARCH = {"youtube": search_youtube, "soundcloud": search_soundcloud}
 
 
+class Quiet:
+    """Keeps yt-dlp messages from corrupting the screen."""
+    def debug(self, msg): pass
+    warning = error = debug
+
+
+def extract_stream(url):
+    from yt_dlp import YoutubeDL
+    opts = {"format": "bestaudio/best", "noplaylist": True, "quiet": True, "logger": Quiet()}
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+    return info["url"], (info.get("http_headers") or {}).get("User-Agent", "")
+
+
 class Mpv:
     def __init__(self, extra):
         self.extra, self.proc, self.writer = extra, None, None
@@ -128,7 +142,7 @@ class Mpv:
             raise SystemExit("mpv not found in PATH")
         self.dir = tempfile.mkdtemp(prefix="nctune-")
         sock = os.path.join(self.dir, "mpv.sock")
-        # ensure mpv finds a co-installed yt-dlp (pipx/venv)
+        # lets mpv find the yt-dlp installed alongside (pipx/venv)
         env = os.environ | {"PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
         self.proc = await asyncio.create_subprocess_exec(
             "mpv", "--idle=yes", "--no-video", "--no-terminal", "--ytdl-format=bestaudio/best",
@@ -170,9 +184,13 @@ class App:
         self.pos, self.duration, self.paused = 0, 0, False
         self.volume = cfg["volume"]
         self.shuffle, self.repeat = False, "off"
-        self.typing = None  # search query while typing
+        self.typing = None  # search text while typing
         self.status = "Press / to search"
         self.running, self.mpris, self.task = True, None, None
+        # custom yt-dlp options (e.g. cookies) only apply through mpv, so don't bypass it
+        self.direct = not any("ytdl" in a for a in cfg["mpv_args"])
+        self.cache, self.loading, self.used_direct = {}, None, False
+        self.hover, self.hover_since = None, 0
 
     def items(self):
         return self.results if self.view == "search" else self.queue
@@ -184,11 +202,44 @@ class App:
     def play(self, i):
         self.idx, self.current = i, self.queue[i]
         self.pos, self.duration, self.paused = 0, self.current.duration, False
-        self.mpv.cmd("loadfile", self.current.url)
-        self.mpv.cmd("set_property", "pause", False)
+        self.cancel_loading()
+        self.mpv.cmd("stop")
+        self.status = "Loading…"
+        self.loading = asyncio.create_task(self.start_track(self.current.url))
+        if not self.shuffle and i + 1 < len(self.queue):
+            self.prefetch(self.queue[i + 1].url)
         self.notify()
 
+    def cancel_loading(self):
+        if self.loading:
+            self.loading.cancel()
+
+    def prefetch(self, url):
+        """Resolves the audio link ahead of time; links are reused for one hour."""
+        if not self.direct or url.startswith("playlist:"):
+            return None
+        entry = self.cache.get(url)
+        if not entry or time.monotonic() - entry[0] > 3600:
+            task = asyncio.create_task(asyncio.to_thread(extract_stream, url))
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            entry = self.cache[url] = (time.monotonic(), task)
+        return entry[1]
+
+    async def start_track(self, url):
+        target, agent = url, ""
+        if task := self.prefetch(url):
+            try:
+                target, agent = await asyncio.shield(task)
+            except Exception:
+                self.cache.pop(url, None)  # let mpv try on its own
+        self.used_direct = target != url
+        if agent:
+            self.mpv.cmd("set_property", "user-agent", agent)
+        self.mpv.cmd("loadfile", target)
+        self.mpv.cmd("set_property", "pause", self.paused)
+
     def stop(self):
+        self.cancel_loading()
         self.current, self.idx, self.pos = None, -1, 0
         self.mpv.cmd("stop")
         self.notify()
@@ -248,9 +299,15 @@ class App:
                     self.notify()
                 else:
                     self.volume = round(data)
+            elif msg.get("event") == "file-loaded":
+                self.status = ""
             elif msg.get("event") == "end-file":
                 if msg.get("reason") == "eof":
                     self.next(auto=True)
+                elif msg.get("reason") == "error" and self.used_direct and self.current:
+                    self.used_direct = False
+                    self.cache.pop(self.current.url, None)
+                    self.mpv.cmd("loadfile", self.current.url)
                 elif msg.get("reason") == "error":
                     self.status = "Playback error (update yt-dlp and check that deno is installed)"
                     self.stop()
@@ -286,7 +343,7 @@ class App:
             elif len(key) == 1:
                 self.typing += key
             return
-        # arrow keys always work, in addition to configured keys
+        # arrow keys always work, besides the configured keys
         action = {"up": "up", "down": "down", "left": "seek_back", "right": "seek_fwd"}.get(key) or self.keys.get(key)
         items = self.items()
         if action == "quit":
@@ -380,6 +437,14 @@ class App:
             if name:
                 self.handle(name)
 
+    def prefetch_hovered(self):
+        items = self.items()
+        url = items[self.sel].url if items else None
+        if url != self.hover:
+            self.hover, self.hover_since = url, time.monotonic()
+        elif url and time.monotonic() - self.hover_since > 0.7:
+            self.prefetch(url)
+
     async def run(self):
         curses.curs_set(0)
         curses.set_escdelay(25)
@@ -401,6 +466,7 @@ class App:
             while self.running:
                 self.read_keys()
                 self.draw()
+                self.prefetch_hovered()
                 await asyncio.sleep(0.05)
         finally:
             if reader:

@@ -1,11 +1,11 @@
 # nctune
 
-A terminal **YouTube Music** player inspired by [ncspot](https://github.com/hrkfdn/ncspot). It can also search **SoundCloud**. Runs on Linux and macOS.
+A terminal **YouTube Music** player inspired by [ncspot](https://github.com/hrkfdn/ncspot). It can also search **SoundCloud**. Runs on Linux, macOS and Windows.
 
 - Search, queue, shuffle and repeat
 - Volume control and seeking
 - Account login for liked songs and playlists
-- MPRIS on Linux (`playerctl`, Waybar, media keys). Not available on macOS.
+- MPRIS on Linux (`playerctl`, Waybar, media keys). Not available on macOS or Windows.
 - Configurable keybindings and accent color
 
 > Unofficial project, not affiliated with Google, YouTube or SoundCloud.
@@ -46,6 +46,26 @@ brew install mpv deno pipx
 pipx ensurepath
 pipx install git+https://github.com/knck01/nctune
 ```
+
+### Windows (PowerShell / Windows Terminal)
+
+Install the dependencies with [Scoop](https://scoop.sh):
+
+```powershell
+scoop install git
+scoop bucket add extras
+scoop install python pipx mpv deno
+pipx ensurepath
+```
+
+Open a new terminal, then:
+
+```powershell
+pipx install git+https://github.com/knck01/nctune
+nctune
+```
+
+The configuration lives in `%APPDATA%\nctune`. Media keys are not supported yet. To log in, save the request headers to a file and run `nctune login headers.txt`, then delete the file.
 
 ### Other Linux distributions
 

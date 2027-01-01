@@ -3,7 +3,8 @@ import asyncio, curses, json, locale, os, random, shutil, sys, tempfile, time, t
 from dataclasses import dataclass
 from pathlib import Path
 
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nctune" / "config.toml"
+WINDOWS = os.name == "nt"
+CONFIG = Path(os.environ.get("APPDATA" if WINDOWS else "XDG_CONFIG_HOME") or Path.home() / ".config") / "nctune" / "config.toml"
 AUTH = CONFIG.parent / "browser.json"
 SOURCES = ["youtube", "soundcloud"]
 DEFAULT_CONFIG = '''source = "youtube"   # youtube | soundcloud
@@ -49,8 +50,8 @@ class Track:
 def load_config():
     if not CONFIG.exists():
         CONFIG.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG.write_text(DEFAULT_CONFIG)
-    cfg, user = tomllib.loads(DEFAULT_CONFIG), tomllib.loads(CONFIG.read_text())
+        CONFIG.write_text(DEFAULT_CONFIG, encoding="utf-8")
+    cfg, user = tomllib.loads(DEFAULT_CONFIG), tomllib.loads(CONFIG.read_text(encoding="utf-8-sig"))
     keys = cfg["keys"] | user.pop("keys", {})
     return cfg | user | {"keys": keys}
 
@@ -91,19 +92,26 @@ def playlist_tracks(playlist_id):
     return to_tracks(client().get_playlist(playlist_id, limit=200)["tracks"])
 
 
-def login():
-    import readline
-    import ytmusicapi
+def login(path=None):
+    if not path and not WINDOWS:
+        import readline  # allows pasting very long lines
+    import requests, ytmusicapi
+    from ytmusicapi import YTMusic
     os.umask(0o077)  # the file holds the account cookies
     AUTH.parent.mkdir(parents=True, exist_ok=True)
-    print("Paste the request headers, press Enter and then Ctrl+D.")
-    ytmusicapi.setup(filepath=str(AUTH))
-    AUTH.chmod(0o600)
+    tmp = AUTH.with_name("browser.new.json")  # keeps the current login if this one fails
+    headers = Path(path).read_text(encoding="utf-8-sig") if path else None
+    ytmusicapi.setup(filepath=str(tmp), headers_raw=headers)
+    codes = []
+    session = requests.Session()
+    session.hooks["response"].append(lambda r, **kw: codes.append(r.status_code))
     try:
-        client().get_library_playlists(limit=1)
+        YTMusic(str(tmp), requests_session=session).get_library_playlists(limit=1)
     except Exception as e:
-        AUTH.unlink()
-        raise SystemExit(f"Login failed, copy the headers again: {e}")
+        tmp.unlink()
+        raise SystemExit(f"Login failed (HTTP {codes[-1] if codes else 'no response'}). "
+                         f"Copy fresh headers and try again: {e}")
+    tmp.replace(AUTH)
     print(f"Login saved to {AUTH}")
 
 
@@ -133,23 +141,35 @@ def extract_stream(url):
     return info["url"], (info.get("http_headers") or {}).get("User-Agent", "")
 
 
+async def connect(path):
+    """Opens mpv's IPC channel: a Unix socket, or a named pipe on Windows."""
+    if not WINDOWS:
+        return await asyncio.open_unix_connection(path, limit=2**20)
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=2**20)
+    protocol = asyncio.StreamReaderProtocol(reader)
+    transport, _ = await loop.create_pipe_connection(lambda: protocol, path)
+    return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
+
+
 class Mpv:
     def __init__(self, extra):
         self.extra, self.proc, self.writer = extra, None, None
 
     async def start(self):
-        if not shutil.which("mpv"):
+        exe = shutil.which("mpv")
+        if not exe:
             raise SystemExit("mpv not found in PATH")
         self.dir = tempfile.mkdtemp(prefix="nctune-")
-        sock = os.path.join(self.dir, "mpv.sock")
+        sock = rf"\\.\pipe\nctune-{os.getpid()}" if WINDOWS else os.path.join(self.dir, "mpv.sock")
         # lets mpv find the yt-dlp installed alongside (pipx/venv)
         env = os.environ | {"PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
         self.proc = await asyncio.create_subprocess_exec(
-            "mpv", "--idle=yes", "--no-video", "--no-terminal", "--ytdl-format=bestaudio/best",
+            exe, "--idle=yes", "--no-video", "--no-terminal", "--ytdl-format=bestaudio/best",
             f"--input-ipc-server={sock}", *self.extra, env=env)
         for _ in range(100):
             try:
-                self.reader, self.writer = await asyncio.open_unix_connection(sock, limit=2**20)
+                self.reader, self.writer = await connect(sock)
                 break
             except OSError:
                 await asyncio.sleep(0.05)
@@ -433,6 +453,8 @@ class App:
                 key = self.screen.get_wch()
             except curses.error:
                 return
+            if key == curses.KEY_RESIZE and WINDOWS:
+                curses.resize_term(0, 0)
             name = special.get(key) if isinstance(key, int) else names.get(key, key)
             if name:
                 self.handle(name)
@@ -447,7 +469,8 @@ class App:
 
     async def run(self):
         curses.curs_set(0)
-        curses.set_escdelay(25)
+        if hasattr(curses, "set_escdelay"):
+            curses.set_escdelay(25)
         curses.use_default_colors()
         color = getattr(curses, f"COLOR_{self.cfg['accent'].upper()}", curses.COLOR_RED)
         curses.init_pair(1, color, -1)
@@ -457,7 +480,7 @@ class App:
         try:
             self.set_volume(self.volume)
             reader = asyncio.create_task(self.read_mpv())
-            if sys.platform != "darwin":
+            if sys.platform not in ("darwin", "win32"):
                 try:
                     from mpris import start_mpris
                     self.mpris = await start_mpris(self)
@@ -481,8 +504,8 @@ def clock(secs):
 
 def main():
     locale.setlocale(locale.LC_ALL, "")
-    if sys.argv[1:] == ["login"]:
-        return login()
+    if sys.argv[1:2] == ["login"]:
+        return login(*sys.argv[2:3])
     if sys.argv[1:] == ["logout"]:
         AUTH.unlink(missing_ok=True)
         return print("Logged out")

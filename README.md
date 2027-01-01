@@ -54,16 +54,19 @@ Install the dependencies with [Scoop](https://scoop.sh):
 ```powershell
 scoop install git
 scoop bucket add extras
-scoop install python pipx mpv deno
+scoop bucket add versions
+scoop install versions/python314 pipx mpv deno
 pipx ensurepath
 ```
 
 Open a new terminal, then:
 
 ```powershell
-pipx install git+https://github.com/knck01/nctune
+pipx install --force --python "$(scoop prefix python314)\\python.exe" git+https://github.com/knck01/nctune
 nctune
 ```
+
+Use Python 3.14: `windows-curses`, which nctune needs on Windows, has no build for Python 3.15 yet.
 
 The configuration lives in `%APPDATA%\nctune`. Media keys are not supported yet. To log in, save the request headers to a file and run `nctune login headers.txt`, then delete the file.
 

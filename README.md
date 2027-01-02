@@ -112,6 +112,18 @@ Keys are case-sensitive. When you play a song from the search view, the whole li
 
 You only need to log in to see your liked songs and playlists. nctune reuses your browser session, so it never asks for your Google password.
 
+### Easiest: read it from Firefox
+
+Sign in at <https://music.youtube.com> in Firefox, then run once:
+
+```sh
+nctune login firefox
+```
+
+nctune reads the cookies again on every start, so there is nothing to copy. It uses the first Google account of the default profile.
+
+If that does not work, copy the headers by hand:
+
 ### 1. Copy the request headers (Firefox)
 
 1. Open <https://music.youtube.com> while signed in.

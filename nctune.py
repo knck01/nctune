@@ -56,8 +56,35 @@ def load_config():
     return cfg | user | {"keys": keys}
 
 
+FROM = CONFIG.parent / "from-browser.txt"  # browser the login is read from
+BROWSERS = ("firefox", "chrome", "chromium", "brave", "edge")
+refreshed = False
+
+
+def import_cookies(browser, path):
+    """Builds the login file from the browser's own cookies."""
+    import ytmusicapi
+    from yt_dlp.cookies import extract_cookies_from_browser
+    jar = extract_cookies_from_browser(browser)
+    cookies = {c.name: c.value for c in jar if c.domain.endswith("youtube.com")}
+    if "__Secure-3PAPISID" not in cookies:
+        raise RuntimeError(f"not signed in to YouTube Music in {browser}")
+    cookie = "; ".join(f"{k}={v}" for k, v in cookies.items())
+    # ytmusicapi computes the real authorization value from the cookie
+    ytmusicapi.setup(filepath=str(path), headers_raw=(
+        f"cookie: {cookie}\nx-goog-authuser: 0\nauthorization: SAPISIDHASH x"))
+    os.chmod(path, 0o600)
+
+
 def client():
+    global refreshed
     from ytmusicapi import YTMusic
+    if FROM.exists() and not refreshed:
+        try:  # fresh cookies once per session
+            import_cookies(FROM.read_text().strip(), AUTH)
+            refreshed = True
+        except Exception:
+            pass  # keep the last saved login
     return YTMusic(str(AUTH)) if AUTH.exists() else YTMusic()
 
 
@@ -93,6 +120,7 @@ def playlist_tracks(playlist_id):
 
 
 def login(path=None):
+    browser = path if path in BROWSERS else None
     if not path and not WINDOWS:
         import readline  # allows pasting very long lines
     import requests, ytmusicapi
@@ -100,8 +128,16 @@ def login(path=None):
     os.umask(0o077)  # the file holds the account cookies
     AUTH.parent.mkdir(parents=True, exist_ok=True)
     tmp = AUTH.with_name("browser.new.json")  # keeps the current login if this one fails
-    headers = Path(path).read_text(encoding="utf-8-sig") if path else None
-    ytmusicapi.setup(filepath=str(tmp), headers_raw=headers)
+    if browser:
+        try:
+            import_cookies(browser, tmp)
+        except Exception as e:
+            raise SystemExit(f"Could not read the login from {browser}: {e}")
+    else:
+        headers = Path(path).read_text(encoding="utf-8-sig") if path else None
+        if not path:
+            print("Paste the request headers, press Enter and then Ctrl+D.")
+        ytmusicapi.setup(filepath=str(tmp), headers_raw=headers)
     codes = []
     session = requests.Session()
     session.hooks["response"].append(lambda r, **kw: codes.append(r.status_code))
@@ -112,6 +148,10 @@ def login(path=None):
         raise SystemExit(f"Login failed (HTTP {codes[-1] if codes else 'no response'}). "
                          f"Copy fresh headers and try again: {e}")
     tmp.replace(AUTH)
+    if browser:
+        FROM.write_text(browser)
+    else:
+        FROM.unlink(missing_ok=True)
     print(f"Login saved to {AUTH}")
 
 
@@ -508,6 +548,7 @@ def main():
         return login(*sys.argv[2:3])
     if sys.argv[1:] == ["logout"]:
         AUTH.unlink(missing_ok=True)
+        FROM.unlink(missing_ok=True)
         return print("Logged out")
     cfg = load_config()
     try:
